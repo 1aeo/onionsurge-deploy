@@ -28,7 +28,7 @@ http://:8781 {
         header Cache-Control "no-store"
         file_server
     }
-    @onionsurge_assets path /app.js /live.js /style.css
+    @onionsurge_assets path /app.js /live.js /style.css /favicon.svg
     handle @onionsurge_assets {
         root * "/srv/onionsurge/current"
         header Content-Security-Policy "default-src 'none'; sandbox; frame-ancestors 'none'"

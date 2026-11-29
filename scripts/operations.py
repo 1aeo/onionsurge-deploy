@@ -29,6 +29,8 @@ PRIVATE_KEYS = frozenset({
 FORBIDDEN_HOURLY_KEYS = frozenset({'hour', 'sampled_hour', 'hourly_relays', 'hourly_expected_relays', 'current24'})
 SUB_24H_SUFFIX = r'(?:0*[01]d|0+[0-9]*h|(?:[0-9]|1[0-9]|2[0-3])h|[0-9]+[sm])'
 FRONTEND = frozenset({'index.html', 'app.js', 'style.css', 'live.js'})
+OPTIONAL_FRONTEND = frozenset({'favicon.svg'})
+ALLOWED_FRONTEND = FRONTEND | OPTIONAL_FRONTEND
 RUN_ID = re.compile(r'\d{8}T\d{6}Z-[a-f0-9]{12}\Z')
 PROMOTION_WARNINGS = frozenset({'pending_marker_cleanup_failed', 'pending_marker_removal_not_durable'})
 INDEX_CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
@@ -393,9 +395,10 @@ def verify_frontend(directory, application_commit, *, error_type=ValueError):
             and receipt.get('mode') == 'live'
             and receipt.get('application_commit') == application_commit
             and matched(SHA256, receipt.get('build_manifest_sha256'))
-            and isinstance(receipt.get('objects'), dict) and set(receipt['objects']) == FRONTEND):
+            and isinstance(receipt.get('objects'), dict)
+            and FRONTEND <= set(receipt['objects']) <= ALLOWED_FRONTEND):
         raise error_type('invalid_frontend_receipt')
-    if {path.name for path in public.iterdir()} != FRONTEND:
+    if {path.name for path in public.iterdir()} != set(receipt['objects']):
         raise error_type('unexpected_frontend_asset')
     page_bytes = None
     for name, expected in receipt['objects'].items():

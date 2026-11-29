@@ -254,6 +254,30 @@ class PublicationTests(unittest.TestCase):
         with self.assertRaisesRegex(pub.PublicationError, 'nonregular_build_path'):
             self.prepare()
 
+    def test_preparation_admits_optional_favicon_and_rejects_unapproved_assets(self):
+        # 4-asset build without favicon.svg passes.
+        no_favicon = self.directory / 'no-favicon'
+        fixture(no_favicon)
+        (no_favicon / 'favicon.svg').unlink()
+        rewrite_build(no_favicon)
+        cand4 = pub.prepare_candidate(no_favicon, self.state, 'a' * 40, 'b' * 40, now=END + 1000)
+        self.assertNotIn('favicon.svg', cand4.manifest['objects'])
+
+        # 5-asset build with favicon.svg passes and keeps favicon.svg out of data objects.
+        self.assertIn('favicon.svg', pub.FRONTEND)
+        cand5 = self.prepare()
+        self.assertNotIn('favicon.svg', cand5.manifest['objects'])
+
+        # Unapproved assets such as evil.svg or favicon.ico are rejected.
+        for bad_name in ('evil.svg', 'favicon.ico'):
+            with self.subTest(bad_name=bad_name):
+                bad_build = self.directory / f'bad-{bad_name}'
+                fixture(bad_build)
+                (bad_build / bad_name).write_bytes(b'<svg/>\n')
+                rewrite_build(bad_build)
+                with self.assertRaisesRegex(pub.PublicationError, 'unapproved_build_path'):
+                    pub.prepare_candidate(bad_build, self.state, 'a' * 40, 'b' * 40, now=END + 1000)
+
     def test_preparation_rejects_missing_invalid_or_mismatched_query_contract_sha256(self):
         for label, manifest_sha, data_sha in [
             ('missing-manifest-sha', None, CONTRACT_SHA256),

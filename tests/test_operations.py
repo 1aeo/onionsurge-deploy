@@ -209,6 +209,80 @@ class OperationsBoundaryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'backup'):
                 rotate_private_log(rot_log, max_bytes=10, backups=3)
 
+    def test_verify_frontend_optional_favicon_and_rejections(self):
+        html = (b'<!doctype html><html data-mode="live"><head></head>'
+                b'<body><script src="app.js"></script><script src="live.js"></script></body></html>\n')
+        svg = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"></svg>\n'
+
+        def build_release(rel_dir, file_map):
+            public = rel_dir / 'public'
+            public.mkdir(parents=True)
+            objs = {}
+            for name, raw in file_map.items():
+                (public / name).write_bytes(raw)
+                objs[name] = {'bytes': len(raw), 'sha256': sha256(raw)}
+            (rel_dir / 'asset-release.json').write_bytes(json_bytes({
+                'schema_version': 1, 'mode': 'live', 'application_commit': 'a' * 40,
+                'build_manifest_sha256': 'b' * 64, 'objects': objs,
+            }))
+            return public
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            base_files = {name: (html if name == 'index.html' else b'/* asset */\n')
+                          for name in sorted(operations.FRONTEND)}
+
+            # 4-asset legacy release without favicon.svg passes.
+            rel4 = root / 'rel4'
+            pub4 = build_release(rel4, base_files)
+            verified_pub4, receipt4 = verify_frontend(rel4, 'a' * 40)
+            self.assertEqual(verified_pub4, pub4.resolve())
+            self.assertEqual(set(receipt4['objects']), operations.FRONTEND)
+
+            # 5-asset release with favicon.svg passes and verifies favicon.svg integrity.
+            rel5 = root / 'rel5'
+            pub5 = build_release(rel5, {**base_files, 'favicon.svg': svg})
+            verified_pub5, receipt5 = verify_frontend(rel5, 'a' * 40)
+            self.assertEqual(verified_pub5, pub5.resolve())
+            self.assertEqual(set(receipt5['objects']), operations.ALLOWED_FRONTEND)
+
+            # Tampering favicon.svg fails integrity check.
+            rel_tamper = root / 'rel-tamper'
+            pub_tamper = build_release(rel_tamper, {**base_files, 'favicon.svg': svg})
+            (pub_tamper / 'favicon.svg').write_bytes(b'<svg><!-- changed --></svg>\n')
+            with self.assertRaisesRegex(ValueError, 'frontend_integrity_failure'):
+                verify_frontend(rel_tamper, 'a' * 40)
+
+            # Symlink at favicon.svg is rejected.
+            rel_symlink = root / 'rel-symlink'
+            pub_symlink = build_release(rel_symlink, {**base_files, 'favicon.svg': svg})
+            (pub_symlink / 'favicon.svg').unlink()
+            (pub_symlink / 'favicon.svg').symlink_to(pub5 / 'favicon.svg')
+            with self.assertRaises((OSError, ValueError)):
+                verify_frontend(rel_symlink, 'a' * 40)
+
+            # Extra unapproved assets (declared or undeclared) are rejected.
+            for extra_name in ('evil.svg', 'favicon.ico'):
+                with self.subTest(extra=extra_name):
+                    rel_declared = root / f'rel-declared-{extra_name}'
+                    build_release(rel_declared, {**base_files, extra_name: svg})
+                    with self.assertRaisesRegex(ValueError, 'invalid_frontend_receipt'):
+                        verify_frontend(rel_declared, 'a' * 40)
+
+                    rel_disk = root / f'rel-disk-{extra_name}'
+                    pub_disk = build_release(rel_disk, base_files)
+                    (pub_disk / extra_name).write_bytes(svg)
+                    with self.assertRaisesRegex(ValueError, 'unexpected_frontend_asset'):
+                        verify_frontend(rel_disk, 'a' * 40)
+
+            # Missing required core asset even when favicon.svg is present is rejected.
+            rel_missing = root / 'rel-missing-live'
+            missing_files = {k: v for k, v in base_files.items() if k != 'live.js'}
+            missing_files['favicon.svg'] = svg
+            build_release(rel_missing, missing_files)
+            with self.assertRaisesRegex(ValueError, 'invalid_frontend_receipt'):
+                verify_frontend(rel_missing, 'a' * 40)
+
 
 if __name__ == '__main__':
     unittest.main()

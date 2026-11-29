@@ -1,4 +1,4 @@
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
@@ -24,13 +24,19 @@ LIVE_HTML = (
 )
 
 
-def make_live_frontend(root, build_dir, commit='a' * 40, name='frontend-rel', suffix=''):
+def make_live_frontend(root, build_dir, commit='a' * 40, name='frontend-rel', suffix='', include_favicon=False):
     rel_dir = root / name
     public = rel_dir / 'public'
     public.mkdir(parents=True, exist_ok=True)
     objects = {}
-    for fname in sorted(local_site.FRONTEND):
-        raw = (LIVE_HTML + suffix).encode() if fname == 'index.html' else f'/* {name} {fname} */\n'.encode()
+    asset_names = sorted(local_site.ALLOWED_FRONTEND if include_favicon else local_site.FRONTEND)
+    for fname in asset_names:
+        if fname == 'index.html':
+            raw = (LIVE_HTML + suffix).encode()
+        elif fname == 'favicon.svg':
+            raw = f'<svg xmlns="http://www.w3.org/2000/svg"><!-- {name} {suffix} --></svg>\n'.encode()
+        else:
+            raw = f'/* {name} {fname} */\n'.encode()
         (public / fname).write_bytes(raw)
         objects[fname] = {'bytes': len(raw), 'sha256': pub.sha256(raw)}
     build_manifest = build_dir / 'build-manifest.json'
@@ -333,6 +339,75 @@ class LocalSiteTests(unittest.TestCase):
         self.assertEqual(exit_ctx.exception.code, 1)
         self.assertIn('previous frontend retained', stderr_buf.getvalue().lower())
         self.assertNotIn(str(self.root), stderr_buf.getvalue())
+
+    def test_print_caddy_includes_favicon_at_root_and_prefix(self):
+        for prefix, expected_assets in [
+            ('/', '@onionsurge_assets path /app.js /live.js /style.css /favicon.svg'),
+            ('/onionsurge', '@onionsurge_assets path /onionsurge/app.js /onionsurge/live.js /onionsurge/style.css /onionsurge/favicon.svg'),
+        ]:
+            with self.subTest(prefix=prefix):
+                cfg = dict(self.config, LOCAL_URL_PREFIX=prefix)
+                cfg_file = self.root / f"caddy-{prefix.strip('/') or 'root'}.env"
+                cfg_file.write_text(''.join(f'{k}="{v}"\n' for k, v in cfg.items()))
+                cfg_file.chmod(0o600)
+                stdout_buf = io.StringIO()
+                with redirect_stdout(stdout_buf):
+                    local_site.main(['--config', str(cfg_file), '--print-caddy'])
+                rendered = stdout_buf.getvalue()
+                self.assertIn(expected_assets, rendered)
+
+        example = (Path(__file__).resolve().parents[1] / 'edge/Caddyfile.local.example').read_text()
+        self.assertIn('@onionsurge_assets path /app.js /live.js /style.css /favicon.svg', example)
+
+    def test_rollout_supports_5_asset_favicon_release_idempotently_and_rejects_extras(self):
+        commits = {'application_commit': 'a' * 40, 'deployment_commit': 'b' * 40}
+        providers = pub.providers_from_config(self.config)
+        with pub.publication_lock(self.state):
+            cand = pub.prepare_candidate(self.build, self.state, **commits, now=END + 10)
+            pub.publish_candidate(cand, self.state, providers)
+
+        frontend_5 = make_live_frontend(self.root, self.build, name='frontend-5', include_favicon=True)
+        with mock.patch.object(local_site, 'verify_checkout', side_effect=lambda p, n, pin: pin):
+            res1 = local_site.rollout(self.config, frontend_5, deploy_root=self.deploy)
+            self.assertEqual(res1['status'], 'deployed')
+            current_dir = self.site_dir / 'current'
+            self.assertEqual({p.name for p in current_dir.iterdir()}, local_site.ALLOWED_FRONTEND)
+            self.assertEqual((current_dir / 'favicon.svg').read_bytes(),
+                             (frontend_5 / 'public/favicon.svg').read_bytes())
+
+            # Idempotent re-rollout of the 5-asset release succeeds via _same_verified_frontend.
+            res2 = local_site.rollout(self.config, frontend_5, deploy_root=self.deploy)
+            self.assertEqual(res2['frontend_id'], res1['frontend_id'])
+
+            # Switching to a distinct 4-asset release works cleanly, while a mismatched
+            # 4-vs-5 asset set at the same tag is rejected by _same_verified_frontend.
+            _, receipt_5 = local_site.verify_frontend(frontend_5, 'a' * 40, error_type=local_site.LocalSiteError)
+            _, receipt_4 = local_site.verify_frontend(self.frontend, 'a' * 40, error_type=local_site.LocalSiteError)
+            self.assertTrue(local_site._same_verified_frontend(current_dir.resolve(), frontend_5 / 'public', receipt_5))
+            self.assertFalse(local_site._same_verified_frontend(current_dir.resolve(), self.frontend / 'public', receipt_4))
+            with self.assertRaisesRegex(local_site.LocalSiteError, 'frontend_target_conflict'):
+                local_site.rollout(self.config, self.frontend, deploy_root=self.deploy)
+
+            b4 = self.root / 'build-4'
+            fixture(b4, end=END + 86400)
+            frontend_4_distinct = make_live_frontend(self.root, b4, name='frontend-4-distinct')
+            res4 = local_site.rollout(self.config, frontend_4_distinct, deploy_root=self.deploy)
+            self.assertEqual(res4['status'], 'deployed')
+            self.assertEqual({p.name for p in current_dir.iterdir()}, local_site.FRONTEND)
+            self.assertFalse((current_dir / 'favicon.svg').exists())
+
+            # Reject releases with evil.svg, favicon.ico, or symlink at favicon.svg.
+            for bad_name in ('evil.svg', 'favicon.ico'):
+                bad_dir = make_live_frontend(self.root, self.build, name=f'bad-{bad_name}', include_favicon=True)
+                (bad_dir / 'public' / bad_name).write_text('<svg/>\n')
+                with self.assertRaisesRegex(local_site.LocalSiteError, 'unexpected_frontend_asset'):
+                    local_site.rollout(self.config, bad_dir, deploy_root=self.deploy)
+
+            sym_dir = make_live_frontend(self.root, self.build, name='bad-sym-favicon', include_favicon=True)
+            (sym_dir / 'public/favicon.svg').unlink()
+            (sym_dir / 'public/favicon.svg').symlink_to(frontend_5 / 'public/favicon.svg')
+            with self.assertRaises((OSError, local_site.LocalSiteError)):
+                local_site.rollout(self.config, sym_dir, deploy_root=self.deploy)
 
 
 if __name__ == '__main__':

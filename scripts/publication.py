@@ -10,10 +10,10 @@ import subprocess
 import time
 
 from configuration import COMMIT, CF_ID, PREFIX, REGION, SHA256, enabled, expand_path, matched, read_regular_bytes
-from operations import (FORBIDDEN_HOURLY_KEYS, FRONTEND as LIVE_FRONTEND, MAX_OBJECT, MAX_ROOT, PROMOTION_WARNINGS,
-                        SUB_24H_SUFFIX, atomic_private, atomic_write, child_environment, ensure_private_directory,
-                        ensure_web_directory as _ensure_web_directory, json_bytes, link_or_atomic_write,
-                        private_lock_file, public_values as _public_values, sha256, stamped_id,
+from operations import (FORBIDDEN_HOURLY_KEYS, FRONTEND as LIVE_FRONTEND, MAX_OBJECT, MAX_ROOT, OPTIONAL_FRONTEND,
+                        PROMOTION_WARNINGS, SUB_24H_SUFFIX, atomic_private, atomic_write, child_environment,
+                        ensure_private_directory, ensure_web_directory as _ensure_web_directory, json_bytes,
+                        link_or_atomic_write, private_lock_file, public_values as _public_values, sha256, stamped_id,
                         strict_json_bytes, sync_directory)
 
 MAX_CANDIDATE = 32 * 1024**2
@@ -26,7 +26,7 @@ SLUG = re.compile(r'[a-z][a-z0-9_-]{0,95}\Z')
 EXPORT_SUFFIX_RE = re.compile(rf'(?!.*(?:^|-){SUB_24H_SUFFIX}\Z)[a-z0-9]+(?:-[a-z0-9]+){{0,7}}\Z')
 REFERENCE = re.compile(r'reference/reference-\d{4}-\d{2}-\d{2}-[a-f0-9]{12}\.json\Z')
 CSV = re.compile(rf'exports/(?!.*-{SUB_24H_SUFFIX}\.csv\Z)[a-z][a-z0-9_-]{{0,95}}-[a-z0-9]+(?:-[a-z0-9]+){{0,7}}\.csv\Z')
-FRONTEND = set(LIVE_FRONTEND) | {'data.js', 'catalogue.json'}
+FRONTEND = set(LIVE_FRONTEND) | set(OPTIONAL_FRONTEND) | {'data.js', 'catalogue.json'}
 DATA_FIELDS = set('charts custom defense dircache_cohort dos_thresholds end expected_samples families flags fleet generated_at history_methods input_provenance input_schema_version minimum_samples product provenance reference_cutoff reference_document reference_id reference_sha256 reference_window schema_version snapshot_flags sources start time_ranges versions window_seconds'.split())
 
 
