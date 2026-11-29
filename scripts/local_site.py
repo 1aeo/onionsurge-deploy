@@ -15,9 +15,9 @@ from urllib.request import ProxyHandler, Request, build_opener
 import uuid
 
 from configuration import enabled, expand_path, load_config
-from operations import (FRONTEND, INDEX_CSP, MAX_OBJECT, MAX_ROOT, NoRedirect, PERMISSIONS_POLICY, SANDBOX_CSP,
-                        SUB_24H_SUFFIX, atomic_write, ensure_web_directory, rename_noreplace, sha256, sync_directory,
-                        verify_checkout, verify_frontend)
+from operations import (ALLOWED_FRONTEND, FRONTEND, INDEX_CSP, MAX_OBJECT, MAX_ROOT, NoRedirect, PERMISSIONS_POLICY,
+                        SANDBOX_CSP, SUB_24H_SUFFIX, atomic_write, ensure_web_directory, rename_noreplace, sha256,
+                        sync_directory, verify_checkout, verify_frontend)
 from publication import (IMMUTABLE_CACHE_CONTROL, LocalDirectoryProvider, MAX_MANIFEST, PublicationError, matches,
                          parse_json, parse_local_retain_releases, publication_lock, read_receipt, read_regular,
                          validate_manifest, validate_root)
@@ -150,7 +150,7 @@ def _site_directives(values, indent='    '):
     p = values['prefix']
     root_path = f'{p}/' if p else '/'
     index_path = f'{p}/index.html'
-    assets = ' '.join(f'{p}/{name}' for name in ('app.js', 'live.js', 'style.css'))
+    assets = ' '.join(f'{p}/{name}' for name in ('app.js', 'live.js', 'style.css', 'favicon.svg'))
     manifest_path = f'{p}/data/manifest.json'
     strip = f'\n{indent}    uri strip_prefix {p}' if p else ''
     # Go RE2 in Caddy lacks negative lookahead; reject sub-24h suffixes first.
@@ -247,7 +247,7 @@ def _same_verified_frontend(target_dir, public_dir, receipt):
     if not os.path.isdir(target_dir) or target_dir.is_symlink():
         return False
     actual = {p.name for p in target_dir.iterdir()}
-    if actual != FRONTEND:
+    if actual != set(receipt['objects']) or not (FRONTEND <= actual <= ALLOWED_FRONTEND):
         return False
     for name, expected in receipt['objects'].items():
         try:

@@ -118,7 +118,7 @@ DEFAULT_TIME_RANGES = {
 FIXTURE_REF = 'reference/reference-2026-11-18-' + '0' * 12 + '.json'
 
 
-def public_fixture(source, *, live=False, with_ref=True):
+def public_fixture(source, *, live=False, with_ref=True, extra_files=()):
     source.mkdir()
     data = {
         'schema_version': 7,
@@ -136,6 +136,10 @@ def public_fixture(source, *, live=False, with_ref=True):
     for name in core:
         content = json.dumps(data) + '\n' if name == 'data.json' else 'public fixture ' + name
         (source / name).write_text(content)
+    for name, content in extra_files:
+        target = source / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content)
     files = {
         p.relative_to(source).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
         for p in source.rglob('*')
@@ -226,6 +230,57 @@ class NativePublicationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'digest'):
                 assets.prepare(source, root / 'release', 'a' * 40, live=True)
             self.assertFalse((root / 'release').exists())
+
+    def test_live_optional_favicon_and_rejected_extra_assets(self):
+        import operations
+        live_html = ('<!doctype html><html data-mode="live"><head></head>'
+                     '<body><script src="app.js"></script><script src="live.js"></script></body></html>\n')
+        svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"></svg>\n'
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+
+            # 5-asset live build with favicon.svg passes CLI --live staging and verify_frontend().
+            src5 = root / 'src5'
+            public_fixture(src5, live=True, extra_files=[('index.html', live_html), ('favicon.svg', svg)])
+            out5 = root / 'release5'
+            stdout_buf = io.StringIO()
+            with mock.patch('sys.stdout', stdout_buf):
+                assets.main(['--source', str(src5), '--application-commit', 'a' * 40,
+                             '--output', str(out5), '--live'])
+            self.assertIn('5 public assets', stdout_buf.getvalue())
+            receipt5 = json.loads((out5 / 'asset-release.json').read_text())
+            self.assertEqual(set(receipt5['objects']), operations.ALLOWED_FRONTEND)
+            self.assertEqual((out5 / 'public/favicon.svg').read_text(), svg)
+            self.assertFalse((out5 / 'public/data.json').exists())
+            _, verified = operations.verify_frontend(out5, 'a' * 40)
+            self.assertEqual(set(verified['objects']), operations.ALLOWED_FRONTEND)
+
+            # 4-asset live build without favicon.svg continues to pass.
+            src4 = root / 'src4'
+            public_fixture(src4, live=True, extra_files=[('index.html', live_html)])
+            out4 = root / 'release4'
+            res4 = assets.prepare(src4, out4, 'a' * 40, live=True)
+            self.assertEqual(set(res4['receipt']['objects']), operations.FRONTEND)
+            _, verified4 = operations.verify_frontend(out4, 'a' * 40)
+            self.assertEqual(set(verified4['objects']), operations.FRONTEND)
+
+            # Arbitrary extra assets are rejected.
+            for bad_name in ('evil.svg', 'favicon.ico'):
+                with self.subTest(bad_name=bad_name):
+                    bad_src = root / f'bad-{bad_name}'
+                    public_fixture(bad_src, live=True, extra_files=[(bad_name, svg)])
+                    with self.assertRaisesRegex(ValueError, 'unapproved filename'):
+                        assets.prepare(bad_src, root / f'out-{bad_name}', 'a' * 40, live=True)
+                    self.assertFalse((root / f'out-{bad_name}').exists())
+
+            # Symlink at favicon.svg is rejected.
+            sym_src = root / 'sym-src'
+            public_fixture(sym_src, live=True, extra_files=[('favicon.svg', svg)])
+            (sym_src / 'favicon.svg').unlink()
+            (sym_src / 'favicon.svg').symlink_to(src5 / 'favicon.svg')
+            with self.assertRaisesRegex(ValueError, 'symlinks'):
+                assets.prepare(sym_src, root / 'sym-out', 'a' * 40, live=True)
+            self.assertFalse((root / 'sym-out').exists())
 
     def test_final_symlink_created_after_checks_is_not_followed(self):
         with tempfile.TemporaryDirectory() as folder:

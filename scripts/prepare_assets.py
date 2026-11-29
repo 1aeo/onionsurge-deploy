@@ -14,12 +14,13 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from configuration import COMMIT, SHA256, matched, read_regular_bytes as _read_regular_bytes
-from operations import FRONTEND, SUB_24H_SUFFIX, public_values, rename_noreplace, sha256, strict_json_bytes
+from operations import (ALLOWED_FRONTEND, FRONTEND, OPTIONAL_FRONTEND, SUB_24H_SUFFIX,
+                        public_values, rename_noreplace, sha256, strict_json_bytes)
 
 ROOT = SCRIPTS_DIR.parent
 CORE = {'index.html', 'app.js', 'style.css', 'data.js', 'data.json'}
 LIVE_REQUIRED = FRONTEND | {'data.json'}
-ALLOWED_EXACT = CORE | {'catalogue.json', 'live.js'}
+ALLOWED_EXACT = CORE | {'catalogue.json', 'live.js'} | OPTIONAL_FRONTEND
 
 MAX_MANIFEST_BYTES = 1024 * 1024
 MAX_ASSET_BYTES = 25 * 1024 * 1024
@@ -187,7 +188,7 @@ def prepare(source, destination, commit, live=False):
                 objects = {}
                 data_payload = None
                 for path, relative, rel in sorted(paths, key=lambda item: item[2]):
-                    if live and rel not in FRONTEND:
+                    if live and rel not in ALLOWED_FRONTEND:
                         raw = read_regular_bytes(path)
                         if sha256(raw) != declared[rel]:
                             raise ValueError('Asset digest differs from application build manifest')
